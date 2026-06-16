@@ -68,23 +68,10 @@ export function GmailSyncPage() {
   const [error, setError] = useState('');
   const [showSenders, setShowSenders] = useState(false);
   const [showAccounts, setShowAccounts] = useState(false);
-  const [gclientId, setGclientId] = useState('');
-  const [gclientSecret, setGclientSecret] = useState('');
+  const [imapEmail, setImapEmail] = useState('');
+  const [imapPassword, setImapPassword] = useState('');
   const [showSetup, setShowSetup] = useState(false);
-  const [savingSecrets, setSavingSecrets] = useState(false);
-
-  // Handle OAuth redirect result
-  useEffect(() => {
-    const hash = window.location.hash;
-    if (hash.includes('connected=1')) {
-      window.location.hash = '#/gmail-sync';
-      loadStatus();
-    } else if (hash.includes('error=')) {
-      const errParam = new URLSearchParams(hash.split('?')[1] ?? '').get('error') ?? 'unknown';
-      setError(`OAuth error: ${errParam.replace(/_/g, ' ')}`);
-      window.location.hash = '#/gmail-sync';
-    }
-  }, []);
+  const [savingCredentials, setSavingCredentials] = useState(false);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -94,7 +81,7 @@ export function GmailSyncPage() {
       setStatus(data);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Failed to load status';
-      if (msg.includes('GOOGLE_CLIENT_ID not configured')) {
+      if (msg.includes('IMAP credentials not configured')) {
         setShowSetup(true);
         setStatus({ connected: false, token: null, logs: [] });
       } else {
@@ -111,16 +98,14 @@ export function GmailSyncPage() {
     setConnecting(true);
     setError('');
     try {
-      const { url } = await callGmailSync('/auth-url', 'GET');
-      window.location.href = url;
+      await callGmailSync('/connect', 'POST', { email: imapEmail, password: imapPassword });
+      setShowSetup(false);
+      setImapEmail('');
+      setImapPassword('');
+      await loadStatus();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to get auth URL';
-      if (msg.includes('GOOGLE_CLIENT_ID not configured')) {
-        setShowSetup(true);
-        setError('');
-      } else {
-        setError(msg);
-      }
+      const msg = e instanceof Error ? e.message : 'Failed to connect';
+      setError(msg);
       setConnecting(false);
     }
   }
@@ -141,7 +126,7 @@ export function GmailSyncPage() {
   }
 
   async function handleDisconnect() {
-    if (!confirm('Disconnect Gmail? Your imported transactions will remain.')) return;
+    if (!confirm('Disconnect Gmail IMAP? Your imported transactions will remain.')) return;
     setDisconnecting(true);
     try {
       await callGmailSync('/disconnect', 'DELETE');
@@ -154,33 +139,17 @@ export function GmailSyncPage() {
     }
   }
 
-  async function saveSecrets() {
-    if (!gclientId.trim() || !gclientSecret.trim()) {
-      setError('Both Client ID and Client Secret are required.');
+  async function saveCredentials() {
+    if (!imapEmail.trim() || !imapPassword.trim()) {
+      setError('Both email and app password are required.');
       return;
     }
-    setSavingSecrets(true);
+    setSavingCredentials(true);
     setError('');
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gmail-sync/set-secrets`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session?.access_token ?? ''}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ client_id: gclientId.trim(), client_secret: gclientSecret.trim() }),
-        }
-      );
-      if (!res.ok) throw new Error(`Failed to save`);
-      setShowSetup(false);
-      await loadStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to save credentials');
+      await handleConnect();
     } finally {
-      setSavingSecrets(false);
+      setSavingCredentials(false);
     }
   }
 
@@ -194,60 +163,60 @@ export function GmailSyncPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
             <Mail size={20} className="text-teal-600" />
-            Gmail Auto-Sync
+            Gmail IMAP Auto-Sync
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Connect Gmail to automatically detect and import bank transaction emails.
+            Connect via IMAP to automatically detect and import bank transaction emails.
           </p>
         </div>
 
-        {/* Google Cloud Setup Card */}
+        {/* IMAP Setup Card */}
         {showSetup && (
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6">
             <div className="flex items-start gap-3 mb-4">
               <Settings size={18} className="text-amber-500 mt-0.5 shrink-0" />
               <div>
-                <p className="text-sm font-semibold text-amber-800">Google OAuth credentials required</p>
+                <p className="text-sm font-semibold text-amber-800">Google IMAP credentials required</p>
                 <p className="text-xs text-amber-600 mt-1">
-                  Create a project in{' '}
-                  <a href="https://console.cloud.google.com" target="_blank" rel="noopener noreferrer" className="underline inline-flex items-center gap-0.5">
-                    Google Cloud Console <ExternalLink size={11} />
-                  </a>
-                  , enable the Gmail API, create OAuth 2.0 credentials, and set the redirect URI to:
+                  To connect via IMAP, you need to:
                 </p>
-                <code className="block mt-2 text-xs bg-amber-100 rounded-lg px-3 py-2 text-amber-800 break-all font-mono">
-                  {import.meta.env.VITE_SUPABASE_URL}/functions/v1/gmail-sync/callback
-                </code>
+                <ol className="text-xs text-amber-600 mt-2 list-decimal list-inside space-y-1">
+                  <li>Enable 2-Factor Authentication on your Google Account</li>
+                  <li>Go to <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" className="underline inline-flex items-center gap-0.5">Google App Passwords <ExternalLink size={11} /></a></li>
+                  <li>Generate an app password for "Mail" and "Windows Computer" (or your device)</li>
+                  <li>Copy the 16-character password provided</li>
+                </ol>
               </div>
             </div>
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">Google Client ID</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">Gmail Email Address</label>
                 <input
-                  type="text"
-                  value={gclientId}
-                  onChange={e => setGclientId(e.target.value)}
-                  placeholder="123456789-abc.apps.googleusercontent.com"
+                  type="email"
+                  value={imapEmail}
+                  onChange={e => setImapEmail(e.target.value)}
+                  placeholder="your.email@gmail.com"
                   className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">Google Client Secret</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">App Password (16 characters)</label>
                 <input
                   type="password"
-                  value={gclientSecret}
-                  onChange={e => setGclientSecret(e.target.value)}
-                  placeholder="GOCSPX-..."
+                  value={imapPassword}
+                  onChange={e => setImapPassword(e.target.value)}
+                  placeholder="xxxx xxxx xxxx xxxx"
                   className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
+                <p className="text-xs text-slate-400 mt-1.5">Remove spaces from the app password before pasting</p>
               </div>
               {error && <p className="text-xs text-rose-500">{error}</p>}
               <button
-                onClick={saveSecrets}
-                disabled={savingSecrets}
+                onClick={saveCredentials}
+                disabled={savingCredentials || connecting}
                 className="px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-sm font-medium rounded-xl transition-colors disabled:opacity-50"
               >
-                {savingSecrets ? 'Saving...' : 'Save & Continue'}
+                {savingCredentials || connecting ? 'Connecting...' : 'Connect IMAP'}
               </button>
             </div>
           </div>
@@ -277,7 +246,7 @@ export function GmailSyncPage() {
                   ) : (
                     <>
                       <p className="text-sm font-semibold text-slate-800">Not connected</p>
-                      <p className="text-xs text-slate-500 mt-0.5">Connect your Gmail to auto-import transactions</p>
+                      <p className="text-xs text-slate-500 mt-0.5">Connect your Gmail IMAP to auto-import transactions</p>
                     </>
                   )}
                 </div>
@@ -304,12 +273,12 @@ export function GmailSyncPage() {
                   </>
                 ) : !showSetup ? (
                   <button
-                    onClick={handleConnect}
+                    onClick={() => setShowSetup(true)}
                     disabled={connecting}
                     className="flex items-center gap-2 px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-50 shadow-sm"
                   >
                     <Mail size={15} />
-                    {connecting ? 'Redirecting...' : 'Connect Gmail'}
+                    {connecting ? 'Connecting...' : 'Connect Gmail'}
                   </button>
                 ) : null}
               </div>
@@ -366,7 +335,7 @@ export function GmailSyncPage() {
           <h2 className="text-sm font-semibold text-slate-800">How it works</h2>
           <div className="space-y-3">
             {[
-              { n: '1', title: 'Read-only access', desc: 'WelFolio requests read-only access to your Gmail. It cannot send emails or modify anything.' },
+              { n: '1', title: 'IMAP connection', desc: 'WelFolio connects securely to Gmail via IMAP protocol. Your app password is stored encrypted.' },
               { n: '2', title: 'Finance emails only', desc: 'Only emails from known Indian bank senders (HDFC, ICICI, Axis, SBI, HSBC) are scanned.' },
               { n: '3', title: 'Smart parsing', desc: 'Amount, merchant, date, and account are extracted from each alert email automatically.' },
               { n: '4', title: 'Duplicate-safe', desc: 'Each email is imported only once. Re-syncing will not create duplicate transactions.' },
